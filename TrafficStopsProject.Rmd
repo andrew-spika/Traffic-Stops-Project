@@ -1,0 +1,528 @@
+---
+title: "Midterm"
+author: "Andrew Spika, Luke Schroeder, Lucas Steltenpohl, Levi Liedke"
+date: "2024-10-02"
+output: word_document
+
+---
+
+```{r Libraries, echo=FALSE, message=FALSE, warning=FALSE}
+# Load in necessary packages
+library(tidyverse)
+library(ggplot2)
+library(dplyr)
+library(epitools)
+library(gridExtra)
+library(vcd)
+library(knitr)
+library(dplyr)
+library(pROC)
+```
+
+
+```{r Data, echo=FALSE, message=FALSE, warning=FALSE}
+# Read in data
+CT_stops = read.csv("CT_stops.csv")
+CT_prediction_set = read.csv("CT_prediction_set.csv")
+  
+```
+
+## Purpose
+
+The purpose of this report is to use logistic regression to model and predict the outcome of a traffic stop based on conditions and variables present during the stop. This report, particularly, will only provide a model to predict the outcome of a traffic stop in Connecticut as this is where the data is from. Some of the variables that will be explored to see if they have any affect include demographic and geographic information. The data cleaning, exploring, and logistic regression modeling are all performed in R. 
+
+## Introduction to the Data
+
+Our data consists of 268669 traffic stops made by police in Connecticut from October 2013 to March 2015. There are 24 variables within the data set. The desired response variable for the following analyses is whether a search was conducted during the traffic stop. The variables that will be explored and used for analysis are:
+
+| Variable | Description |
+|--------------------------------|----------------------------------------|
+| driver_gender | Gender of the driver pulled over (M = Male, F = Female) |
+| driver_race | Race of the driver pulled over (White, Black, Asian, Hispanic, Other) |
+| driver_age | Age of driver pulled over |
+| county_name | Name of the county where the stop occurred |
+| search_conducted | Whether a search was conducted of the driver's vehicle (True or False) |
+| stop_duration | Approximately how long the stop was (1-15 min, 16-30 min, 30+ min) |  
+| contraband_found | Whether contraband was found during the stop | 
+
+The following variables will be ignored because they are either the same for all the data points, are character variables with too many different factors to offer predictive ability, or are less cleaned version of some of the predictor variables above.
+
+| Variable | Description |
+|--------------------------------|----------------------------------------|
+| id | A unique ID assigned to each stop |
+| state | State where the stop occured (CT = Connecticut) |
+| stop_date | Date of the stop |
+| location_raw | Location name from the original records |
+| county_fips | The Unique FIPS ID code for the county |
+| fine_grained_location | More detailed location of the stop |
+| police_department | Name of the police department making the stop (All "State Police") |
+| driver_age_raw | Driver's age from original data set with inconsistent format |
+| driver_race_raw | Driver's race as recorded by the officer. Not in standard format |
+| violation_raw | Violation for which the driver was stopped, from original data set |
+| violation | Violation the driver committed |
+| search_type_raw | Justification for the search, if conducted, as reported by the police agency |
+| search_type | Justification for the search broken down into consistent categories like Consent (driver gave consent). Many are listed as Other with no reason given |
+| is_arrested | Whether an arrest was made (True or False) |
+| stop_outcome | Outcome of the traffic stop (Arrest, Summons, Ticket, Verbal Warning, Written Warning) |
+  
+  
+### Research Question
+  
+Is it possible to predict the outcome of a traffic stop based on variables such as driver's age, gender, race, county stop occurred in, and how long the stop was? Are these variables associated with whether a search was committed?
+
+### Transformations
+
+It is also important to see if our quantitative variable is approximately normally distributed and if transformations need to be performed. 
+
+```{r Driver Age, echo=FALSE, message=FALSE, warning=FALSE}
+# Create a histogram of driver_age
+p1 = ggplot(data = CT_stops, aes(x = driver_age)) +
+  geom_histogram(bins=20, fill = "skyblue", color = "black") +
+  labs(title = "Distribution", x = "Driver Age", y = "Frequency") +
+  theme_minimal()
+
+# Take the log of driver age
+CT_stops$log_driver_age = log(CT_stops$driver_age)
+
+p2 = ggplot(data = CT_stops, aes(x = log_driver_age)) +
+  geom_histogram(bins=20, fill = "skyblue", color = "black") +
+  labs(title = "Distribution", x = "Log Driver Age", y = "Frequency") + 
+  theme_minimal()
+
+grid.arrange(p1, p2, ncol=2, bottom = textGrob("Figure 1: Transformation of Driver Age", gp = gpar(fontsize = 10), just = "right"))
+```
+  
+As can be seen in the left histogram of driver age in Figure 1, the data is slightly skewed to the left. The make the data more normal, it will be transformed by taking the logarithm of each of the values. The right histogram in Figure 1 shows the transformed driver age to be the log of the driver age and the resulting distribution. It can be seen that this makes the distribution more normal. This can result in a more accurate predictor.
+
+### Data Exploration
+  
+It is useful to first identify if there are obvious associations between the predictor variables and the response variable of whether a search was conducted. 
+
+```{r Distribution of Driver Gender, echo=FALSE, message=FALSE, warning=FALSE}
+library(tidyverse)
+
+# Filter data, calculate proportions, and reshape for kable
+proportion_table <- CT_stops %>%
+  filter(driver_gender %in% c("M", "F") & search_conducted %in% c(TRUE, FALSE)) %>%
+  count(driver_gender, search_conducted) %>%
+  group_by(driver_gender) %>%
+  mutate(proportion = n / sum(n)) %>%
+  dplyr::select(driver_gender, search_conducted, proportion) %>%
+  pivot_wider(names_from = search_conducted, values_from = proportion, values_fill = 0)
+
+output_matrix = matrix(c(0.9924, 0.9787, 0.0076, 0.0213), ncol=2, byrow=FALSE)
+colnames(output_matrix) = c("Search Not Conducted (1.6701 %)", "Search Conducted (98.3300 %)")
+rownames(output_matrix) = c("Female (33.4900 %)", "Male (66.5100 %)")
+
+# Display as kable
+kable(output_matrix)
+
+```
+  
+  
+The table above shows the relative proportions of driver gender and whether a search was conducted. Based on the plot it can be seen that overall the data set has more males than females and that the proportion of males that had a search conducted was slightly larger than than the overall proportion of males in the data. 
+
+```{r Prop of Search Conducted, echo=FALSE, message=FALSE, warning=FALSE}
+# Get proportions
+stop_duration_props = CT_stops %>% group_by(stop_duration) %>% summarise(proportion = mean(search_conducted == TRUE))
+
+driver_gender_props = CT_stops %>% group_by(driver_gender) %>% summarise(proportion = mean(search_conducted == TRUE))
+
+driver_race_props = CT_stops %>% group_by(driver_race) %>% summarise(proportion = mean(search_conducted == TRUE))
+
+county_name_props = CT_stops %>% group_by(county_name) %>% summarise(proportion = mean(search_conducted == TRUE)) %>% filter(!is.na(county_name))
+
+# Make Plots
+# Create the bar plot
+p1 = ggplot(stop_duration_props, aes(x = stop_duration, y = proportion, fill = stop_duration)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Stop Duration",
+       x = "",
+       y = "Search Prop") +
+  scale_fill_brewer(palette = "Set2") +
+  guides(fill = "none") + # Optional: Change colors using a palette
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1))
+
+p2 = ggplot(driver_gender_props, aes(x = driver_gender, y = proportion, fill = driver_gender)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Driver Gender",
+       x = "",
+       y = "Search Prop") +
+  scale_fill_brewer(palette = "Set2") +  # Optional: Change colors using a palette
+  guides(fill = "none") +
+  theme_minimal()
+
+p3 = ggplot(driver_race_props, aes(x = driver_race, y = proportion, fill = driver_race)) +
+  geom_bar(stat = "identity") +
+  labs(title = "Driver Race",
+       x = "",
+       y = "Search Prop") +
+  scale_fill_brewer(palette = "Set2") +  # Optional: Change colors using a palette
+  guides(fill = "none") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1))
+
+p4 = ggplot(county_name_props, aes(x = county_name, y = proportion, fill = county_name)) +
+  geom_bar(stat = "identity") +
+  labs(title = "County",
+       x = "",
+       y = "Search Prop") +
+  scale_fill_brewer(palette = "Set2") +  # Optional: Change colors using a palette
+  guides(fill = "none") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1)) +
+  scale_x_discrete(labels = function(x) {
+    sapply(strsplit(x, " "), function(words) {
+      if (words[1] == "New") {
+        paste(words[1], words[2])  # Display the first two words if the first word is "New"
+      } else {
+        words[1]  # Otherwise, display only the first word
+      }
+    })
+  })
+
+grid.arrange(p1, p2, p3, p4, ncol=2, 
+             bottom = textGrob("Figure 2: Proportion Bar Charts", gp = gpar(fontsize = 10), just="right"))
+```
+  
+The bar plots in Figure 2 show the proportion of times a search was conducted for each of the categorical predictor variables. The plots show some distinctions with races Black and Hispanic seeminly being searched at higher proportions. Males also appear to be searched at higher proportions. It can also be seen that the longer the stop, the higher proportion searched. The counties don't show much difference except for Middlesex County seemingly having searches conducted at the lowest rate. 
+  
+To see if there is any association between driver age and whether a search was conducted, side by side density plots were created and are shown below:
+
+```{r Density Plots, echo=FALSE, warning=FALSE, message=FALSE}
+
+# Create the density plot
+p1 = ggplot(CT_stops, aes(x = driver_age, fill = as.factor(search_conducted))) +
+  geom_density(alpha = 0.5) +  # Adjust alpha for transparency
+  labs(title = "Density Plot of Driver Age Colored by Search Conducted",
+       x = "Driver Age",
+       y = "Density",
+       fill = "Search Conducted") +
+  theme_minimal()
+
+grid.arrange(p1, ncol=1, bottom = textGrob("Figure 3: Age Density Plot", gp = gpar(fontsize = 10), just="right"))
+```
+  
+These density plots in Figure 3 show that drivers that did not have a search conducted seem to be more evenly distributed in Driver Age compared to those that had a search conducted. The drivers that underwent a search were a bit more skewed right in their ages with higher density in the 16 to 37 range. This would suggest younger drivers possibly had searches conducted at higher frequencies than older drivers. 
+  
+In order to begin analyses with the given explanatory variables, it is also important to identify possible conflicting associations between the variables and possible differences in the distributions of the quantitative variable among the categorical variables in the data. To do this, box plots were created for driver age separated by the categorical variables.
+
+```{r Boxplots, echo=FALSE, message=FALSE, warning=FALSE}
+# Boxplot separated by driver_gender
+p1 <- ggplot(CT_stops, aes(x = driver_gender, y = log_driver_age)) +
+  geom_boxplot(fill = "lightblue") +
+  labs(title = "Driver Gender", x = "", y = "Log Driver Age") +
+  theme_minimal()
+
+# Boxplot separated by driver_race
+p2 <- ggplot(CT_stops, aes(x = driver_race, y = log_driver_age)) +
+  geom_boxplot(fill = "lightgreen") +
+  labs(title = "Driver Race", x = "", y = "Log Driver Age") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1))
+
+# Boxplot separated by stop_duration
+p3 <- ggplot(CT_stops, aes(x = stop_duration, y = log_driver_age)) +
+  geom_boxplot(fill = "lightcoral") +
+  labs(title = "Stop Duration", x = "", y = "Log Driver Age") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1))
+
+CT_stops_no_county_na = CT_stops %>% filter(!is.na(county_name))
+
+# Boxplot separated by violation
+p4 <- ggplot(CT_stops_no_county_na, aes(x = county_name, y = log_driver_age)) +
+  geom_boxplot(fill = "lightgoldenrod") +
+  labs(title = "County", x = "", y = "Log Driver Age") +
+  theme_minimal() +
+  theme(axis.text.x = element_text(angle = 45, vjust = 0.5, hjust = 1)) +
+  scale_x_discrete(labels = function(x) {
+    sapply(strsplit(x, " "), function(words) {
+      if (words[1] == "New") {
+        paste(words[1], words[2])  # Take first two words if the first word is "New"
+      } else {
+        words[1]  # Otherwise, take only the first word
+      }
+    })
+  })
+
+
+# Arrange the plots in a 2x2 grid
+grid.arrange(p1, p2, p3, p4, ncol = 2, bottom = textGrob("Figure 4: Age Box Plots", gp = gpar(fontsize = 10), just="right"))
+```
+  
+The boxplots in Figure 4 for the log driver age variable separated by each of the categorical predictor variables show that each of the distributions are not much different. It should be appropriate to use log of the driver age in tandem with the other predictor variables.
+  
+In order to identify possible associations between the categorical predictors, Cramér's V for correlation will be used. The heatmap of Cramér's V values between the predictors is shown below:
+
+```{r Cramers V, echo=FALSE, message=FALSE, warning=FALSE}
+
+predictor_vars_df = CT_stops %>% dplyr::select(c("county_name", "driver_gender", "driver_race", "stop_duration"))
+# Define a function to calculate Cramér's V
+data = predictor_vars_df
+
+cramers_v <- function(x, y) {
+  tbl <- table(x, y)
+  assocstats(tbl)$cramer
+}
+
+# Calculate Cramér's V for each pair of variables
+vars <- names(data)
+results <- matrix(NA, nrow=length(vars), ncol=length(vars), dimnames=list(vars, vars))
+
+for (i in vars) {
+  for (j in vars) {
+    results[i, j] <- cramers_v(data[[i]], data[[j]])
+  }
+}
+
+colnames(results) = c("County", "Driver Gender", "Driver Race", "Stop Duration")
+rownames(results) = colnames(results)
+# Display the correlation matrix
+#kable(results, 
+ #     caption = "Cramer's V",
+  #    align = "c")
+
+```
+
+```{r Cramers Heatmap, echo=FALSE, message=FALSE, warning=FALSE}
+# Heatmap of Cramér's V values
+library(reshape2)
+melted_results <- melt(results)
+
+# Create the heatmap 
+p1 = ggplot(melted_results, aes(Var1, Var2, fill = value)) +
+    geom_tile(color = "white") +  
+    scale_fill_gradient(low = "white", high = "red") + 
+    geom_text(aes(label = round(value, 2)), size = 3) + 
+    labs(title = "Heatmap of Cramér's V Values", x = "Variables", y = "Variables", fill="") +
+    theme_minimal() +
+    theme(axis.text.x = element_text(angle = 45, hjust = 1, size = 10), axis.text.y = element_text(size = 10), plot.title = element_text(size = 14))
+
+grid.arrange(p1, ncol=1, bottom = textGrob("Figure 5: Cramér's V Heatmap", gp = gpar(fontsize = 10), just="right"))
+```
+  
+The heatmap of Cramér's V values between the predictor variables in Figure 5 shows that there are no significant correlations present. Thus the variables can be used together in predictive models without fear of redundancy. 
+
+### The Logistic Model
+
+To try to identify if the decision to search a vehicle was truly justified, or if the present variables actually had an affect on whether the vehicle was searched or not, an "outcome test" is used. The outcomes of the search for whether contraband was found will be used to identify if the proportions are different for different races or genders in the data. Therefore, a logistic regression model is used to predict if contraband is found among searched vehicles based on the variables: driver gender, driver race, driver age, county name, and stop duration. 
+  
+To model this and check validity of the model, the data is split into 75 percent training data and 25 percent testing data. The model is fit on the training data. Any rows that contain a missing value in the response or any one of the predictors listed previously are removed before the the splitting is done. 
+
+```{r Train Test Split, echo=FALSE, warning=FALSE, message=FALSE}
+# Setting up training and testing data frames from stops where searches were conducted
+CT_stops_searched = CT_stops %>% filter(search_conducted == TRUE) %>%
+  filter(!is.na(driver_race), !is.na(driver_gender), !is.na(county_name), !is.na(stop_duration), !is.na(contraband_found), !is.na(log_driver_age))
+CT_stops_searched$county_name = as.factor(CT_stops_searched$county_name)
+CT_stops_searched$driver_race = as.factor(CT_stops_searched$driver_race)
+CT_stops_searched$driver_gender = as.factor(CT_stops_searched$driver_gender)
+CT_stops_searched$stop_duration = as.factor(CT_stops_searched$stop_duration)
+
+# Split the data into training testing
+set.seed(920)
+
+train_index = sample(1:nrow(CT_stops_searched), size=0.75*nrow(CT_stops_searched), replace=FALSE)
+train = CT_stops_searched[train_index,]
+test = CT_stops_searched[-train_index,]
+train_mod = train %>% dplyr::select(c("driver_race", "driver_gender", "county_name", "stop_duration", "log_driver_age", "contraband_found"))
+test_mod = test %>% dplyr::select(c("driver_race", "driver_gender", "county_name", "stop_duration", "log_driver_age", "contraband_found"))
+
+# Fit logistic model
+init_mod = glm(contraband_found~driver_race+driver_gender+county_name+stop_duration+log_driver_age, data=train_mod, family=binomial(link="logit"))
+# summary(init_mod)
+```
+
+```{r Finding Init Mod Accuracy, echo=FALSE, message=FALSE, warning=FALSE}
+# Predicting outcomes of testing data and checking validity
+threshold = 0.5
+
+pred_test = test_mod %>% dplyr::select(-c("contraband_found"))
+
+pred_init_mod_probs = predict.glm(init_mod, newdata=pred_test, type="response")
+pred_resp = pred_init_mod_probs > threshold
+cont_tab = table(pred_resp, test$contraband_found)
+# print(cont_tab)
+init_mod_acc = mean(pred_resp == test$contraband_found)
+
+# Accuracy
+init_acc = sum(diag(cont_tab) / sum(cont_tab)); # init_acc
+init_sens = cont_tab[2,2] / sum(cont_tab[,2]); # init_sens
+init_spec = cont_tab[1,1] / sum(cont_tab[,1]); # init_spec
+```
+  
+Using the testing data in the model to predict whether contraband was found, using a threshold of 0.50, this initial model gives an accuracy of about 68.689 percent. This is about a two-thirds correct prediction rate, which is not indicative of a bad model. Preferably this number is larger, however. The sensitivity of this model is about 18.508 percent and the specificity of this model is about 92.822 percent. In the context of this data, it is important that the sensitivity and specificity be large values as this will mean minimizing the times that it will be incorrectly predicted that contraband be found or not. The low sensitivity with this initial threshold means the model isn't doing well preventing false negatives. The model is predicting no contraband being found in searches where contraband was actually found. 
+
+
+### Model Selection
+
+A way to improve this initial model would be to perform a model selection procedure to optimize the model with only the variables that have a cumulatively significant effect on the response. 
+
+```{r Lasso Mod Select, echo=FALSE, warning=FALSE, message=FALSE}
+library(glmnet)
+#Convert training data to matrix format, required for the package
+xx = model.matrix(contraband_found~., train_mod)
+yy = train_mod$contraband_found #packages requires this to be numeric
+
+#Fit the lasso logistic regression
+#alpha=1 gives lasso (alpha=0 gives ridge)
+#Can change the model measurement. Using AUC here:
+lasso_out = cv.glmnet(xx, yy, family="binomial", alpha=1, type.measure="class")
+# coef(lasso_out, s=lasso_out$lambda.min)
+
+```
+
+Using the lasso regression model selection procedure yield coefficients in each of the predictor variables except driver gender. This would suggest driver gender does not add significant predictive power into the logistic regression model with the other variables present. It is worth noting that a driver with race White had a more significant positive coefficient compared to the other races. Also, Hartford county had the most significant effect on contraband being found, and it exhibits a negative coefficient suggesting it is possibly less likely contraband would be found during a search in Hartford county compared to others. 
+
+The step-wise procedure of backwards elimination was also performed to compare to the results of the lasso procedure. Backwards elimination deemed the predictors age, county, and stop duration significant, leaving out driver gender and race. While the backwards elimination model had one less predictor variable, the lasso model was still chosen because of the problem that the regression coefficients in a backwards elimination model may be too large.
+
+```{r Lasso Mod Acc, echo=FALSE, message=FALSE, warning=FALSE}
+#Set up the Lasso model and evaluate training
+threshold = 0.5
+
+mod_lasso = glm(contraband_found~driver_race+county_name+stop_duration+log_driver_age, family=binomial, data=train_mod)
+
+pred_test_lasso = test_mod %>% dplyr::select(-c("contraband_found", "driver_gender"))
+
+pred_lasso = predict(mod_lasso, pred_test_lasso, type="response")
+pred_lasso_resp = pred_lasso > threshold
+cont_tab_lasso = table(pred_lasso_resp, test$contraband_found)
+# print(cont_tab_lasso)
+lasso_mod_acc = mean(pred_lasso_resp == test$contraband_found)
+
+```
+
+
+### Optimizing Threshold for Accuracy
+
+Another way to improve upon the effectiveness of our model is to choose the optimal threshold for predictive accuracy. Through testing the different thresholds, the maximum accuracy reached was around the 68 percent that was obtained before with the initial threshold of 0.50. As can be seen in Figure 6, from threshold values of around 0.45 to 0.65, the accuracy is fairly consistent around this 68 percent value. Figure 6 also shows the point at which the maximum accuracy of 0.67 was found with a threshold of 0.51. 
+
+```{r Optimizing Accuracy, echo=FALSE, message=FALSE, warning=FALSE}
+# Step 1: Compute the ROC curve
+#Set up the Lasso model and evaluate training
+preds_init = predict.glm(init_mod, type="response")
+
+roc_obj <- roc(train_mod$contraband_found, preds_init)
+
+# Step 2: Calculate accuracy for each threshold
+thresholds <- roc_obj$thresholds
+sensitivities <- roc_obj$sensitivities
+specificities <- roc_obj$specificities
+
+# Calculate accuracy = (TP + TN) / (TP + TN + FP + FN)
+accuracy <- sapply(1:length(thresholds), function(i) {
+  tp <- sensitivities[i] * sum(train_mod$contraband_found == 1)  # True Positives
+  fn <- (1 - sensitivities[i]) * sum(train_mod$contraband_found == 1)  # False Negatives
+  tn <- specificities[i] * sum(train_mod$contraband_found == 0)  # True Negatives
+  fp <- (1 - specificities[i]) * sum(train_mod$contraband_found == 0)  # False Positives
+  
+  # Calculate accuracy
+  accuracy <- (tp + tn) / (tp + tn + fp + fn)
+  return(accuracy)
+})
+
+
+p1 = ggplot() + 
+  geom_line(aes(x=thresholds, y=accuracy, color="blue")) +
+  geom_point(aes(x=thresholds[accuracy == max(accuracy)], y = max(accuracy)), size=2) + 
+  geom_text(aes(x = thresholds[accuracy == max(accuracy)], y = max(accuracy), 
+                label = paste("Threshold:", round(thresholds[accuracy == max(accuracy)], 2), 
+                              "\nAccuracy:", round(max(accuracy), 2))),
+            vjust = 1.5, color = "black", size = 3) + 
+  labs(title="Accuracy vs Threshold", x="Threshold", y="Accuracy") +
+  guides(color="none")
+
+grid.arrange(p1, ncol=1, bottom = textGrob("Figure 6: Accuracy Plot", gp = gpar(fontsize = 10), just="right"))
+
+```
+
+What Figure 6 doesn't consider is the values of specificity and sensitivity that the thresholds are providing. There seems to be a range where the accuracy is at a desirable level, but it is unclear if the sensitivity and specificity values are also desireable. Figure 7 aims to address this. 
+
+```{r Sens and Spec by Threshold, echo=FALSE, warning=FALSE, message=FALSE}
+# Combine the values into a data frame for ggplot
+roc_data <- data.frame(
+  Threshold = roc_obj$thresholds,
+  Sensitivity = roc_obj$sensitivities,
+  Specificity = roc_obj$specificities,
+  Accuracy = accuracy,
+  Sum = roc_obj$sensitivities + roc_obj$specificities + accuracy
+)
+
+# Plot the Sensitivity and Specificity curves using ggplot
+p1 = ggplot(roc_data, aes(x = Threshold)) + 
+  geom_line(aes(y = Sensitivity, color = "Sensitivity")) +
+  geom_line(aes(y = Specificity, color = "Specificity")) +
+  geom_line(aes(y = Sum, color = "Sum")) + 
+  geom_line(aes(y = accuracy, color = "Accuracy")) +
+  geom_point(aes(x = Threshold[Sum == max(Sum)], y = max(Sum)), size=2) +
+  geom_text(aes(x = Threshold[Sum == max(Sum)], y = max(Sum), 
+                label = paste("Threshold:", round(Threshold[Sum == max(Sum)], 2), 
+                              "\nSum:", round(max(Sum), 2))),
+            vjust = 1.5, color = "black", size = 3) + 
+  scale_color_manual(values = c("Sensitivity" = "blue", "Specificity" = "red", "Accuracy" = "green", "Sum" = "black")) + 
+  labs(
+    title = "Accuracy Metrics",
+    x = "Threshold",
+    y = "Value",
+    color = "Metric"
+  ) +
+  theme_minimal() +
+  theme(legend.position = "top")
+
+grid.arrange(p1, ncol=1, bottom = textGrob("Figure 7: Optimizing Threshold", gp = gpar(fontsize = 10), just="right"))
+```
+
+The changes in sensitivity, specificity, and accuracy as the threshold increases are shown in Figure 7. It also shows the sum of the three as well as the maximum point on the curve of the sum. Because it is important to consider the three values in determining an optimal threshold, the maximum point on the sum curve will serve as the optimal threshold value. This value is found to be 0.41. 
+
+
+```{r Retest with Optimal Threshold, echo=FALSE, warning=FALSE, message=FALSE}
+#Set up the Lasso model and evaluate training
+threshold = 0.41
+
+mod_lasso = glm(contraband_found~driver_race+county_name+stop_duration+log_driver_age, family=binomial, data=train_mod)
+
+pred_test_lasso = test_mod %>% dplyr::select(-c("contraband_found", "driver_gender"))
+
+pred_lasso = predict(mod_lasso, pred_test_lasso, type="response")
+pred_lasso_resp = pred_lasso > threshold
+cont_tab_lasso = table(pred_lasso_resp, test$contraband_found)
+# print(cont_tab_lasso)
+lasso_mod_acc = mean(pred_lasso_resp == test$contraband_found); # lasso_mod_acc
+lasso_mod_spec = cont_tab_lasso[1,1] / sum(cont_tab_lasso[,1]); # lasso_mod_spec
+lasso_mod_sens = cont_tab_lasso[2,2] / sum(cont_tab_lasso[,2]); # lasso_mod_sens
+```
+
+
+### Results Summary
+
+The final logistic classification model revealed evidence of discrimination in predicting whether contraband was found in a vehicle. Key factors such as race, the county of the stop, stop duration, and driver age were significant in predicting contraband presence. These variables may indicate forms of bias, as they each influenced the likelihood of contraband detection. Particularly the variables race and driver age would suggest possible discrimination. However, it is worth noting that it is not something that can be given a causal relationship based on this analysis. Key confounding variables such as what occurred between the time that stop happened to the time the decision to conduct a search was made may heavily impact why a search was conducted. This is information not available for this study but may be worth looking into if one were to recreate this analysis. 
+
+Other variables in the data set did not significantly impact contraband prediction. A threshold of 0.41 was selected for this model, as it optimized accuracy, sensitivity, and specificity. While the overall accuracy was not the highest possible, this model was chosen to minimize both Type I and Type II errors. The model achieved an overall accuracy of 64.8%, with a sensitivity of 43.1% and a specificity of 75.1%. A clear improvement from the initial model which had a very low sensitivity. If one were to further investigate this question with the given data, it could be beneficial to explore feature engineering from some of the unused variables in the data set to see if that would increase the predictive ability of the model. 
+
+
+```{r Testing Accuracy, echo=FALSE, warning=FALSE, message=FALSE, include=FALSE}
+# Prediction set
+prediction_set = read.csv("CT_prediction_set.csv")
+filtered_prediction_set = prediction_set %>% filter(search_conducted == TRUE)
+
+# "Best" Logistic Regression model
+mod_lasso = glm(contraband_found~driver_race+county_name+stop_duration+log_driver_age, family=binomial, data=train_mod)
+
+# Optimal Threshold
+opt_threshold = 0.41
+
+# Testing prediction
+prediction_set_reduced = filtered_prediction_set %>% dplyr::select(c("driver_age", "driver_race", "county_name", "stop_duration"))
+prediction_set_reduced$log_driver_age = log(prediction_set_reduced$driver_age)
+prediction_set_reduced = prediction_set_reduced %>% dplyr::select(-"driver_age")
+
+predictions = predict(mod_lasso, prediction_set_reduced, type="response")
+predictions_response = predictions > opt_threshold
+
+prediction_outcomes = data.frame(id = filtered_prediction_set$id, outcome_prediction = predictions_response)
+
+# Output as csv
+write.csv(prediction_outcomes, file = "model_predictions.csv", row.names = FALSE)
+```
+
